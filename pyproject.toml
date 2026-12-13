@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 readme = "README.md"
 license = { text = "Apache-2.0" }
 dependencies = [
-    "sagent>=0.2.3",
+    "sagent>=0.2.8",
     "starlette",
     "uvicorn",
     "mcp>=2.3",

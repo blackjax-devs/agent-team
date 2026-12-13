@@ -34,9 +34,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import override
 
-from sagent.session.types import EditResult, WriteResult
+from sagent.journal.types import EditResult, Splice, WriteResult
 from sagent.tools.edit import Edit
-from sagent.tools.types import ToolContext
+from sagent.tools.types import ToolContext, ToolOutput, ToolStreamingResult, whole_output
 from sagent.tools.write import Write
 from treekle import PlainTree
 
@@ -101,17 +101,17 @@ class SandboxedWrite(Write):
         object.__setattr__(self, "sandbox_root", _resolved_root(self.sandbox_root))
 
     @override
-    async def call(
-        self,
-        context: ToolContext,
-        arguments: Mapping[str, PlainTree],
-    ) -> WriteResult:
-        refusal = _refusal(
-            context, arguments, root=Path(self.sandbox_root), verb="write"
-        )
-        if refusal is not None:
-            return WriteResult(call_id="", shown=refusal, is_error=True)
-        return await Write.call(self, context, arguments)
+    def call(
+        self, context: ToolContext, arguments: Mapping[str, PlainTree]
+    ) -> ToolStreamingResult[WriteResult, str, str]:
+        refusal = _refusal(context, arguments, root=Path(self.sandbox_root), verb="write")
+        if refusal is None:
+            return Write.call(self, context, arguments)
+
+        async def denied(message: str) -> ToolOutput[WriteResult, str, str]:
+            return ToolOutput(stderr=(message,), result=WriteResult(exit_code=1))
+
+        return whole_output(denied(refusal))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -124,14 +124,14 @@ class SandboxedEdit(Edit):
         object.__setattr__(self, "sandbox_root", _resolved_root(self.sandbox_root))
 
     @override
-    async def call(
-        self,
-        context: ToolContext,
-        arguments: Mapping[str, PlainTree],
-    ) -> EditResult:
-        refusal = _refusal(
-            context, arguments, root=Path(self.sandbox_root), verb="edit"
-        )
-        if refusal is not None:
-            return EditResult(call_id="", shown=refusal, is_error=True)
-        return await Edit.call(self, context, arguments)
+    def call(
+        self, context: ToolContext, arguments: Mapping[str, PlainTree]
+    ) -> ToolStreamingResult[EditResult, Splice | str, str]:
+        refusal = _refusal(context, arguments, root=Path(self.sandbox_root), verb="edit")
+        if refusal is None:
+            return Edit.call(self, context, arguments)
+
+        async def denied(message: str) -> ToolOutput[EditResult, Splice | str, str]:
+            return ToolOutput(stderr=(message,), result=EditResult(exit_code=1))
+
+        return whole_output(denied(refusal))

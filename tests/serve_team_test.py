@@ -27,23 +27,18 @@ import shutil
 import socket
 import urllib.error
 import urllib.request
-
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 import pytest
 import uvicorn
-
-from sagent.model.scripted import ScriptedProvider, call, reply
-from sagent.runtime.types import AgentIdle
-from sagent.session.types import AgentToAgentMessage, ToolResult, UserMessage
-
 from agent_team import serve
 from agent_team.mcp_sagent import delivery
 from agent_team.roles import common
 from agent_team.runtime import trace_writer
 from agent_team.team_profile import load_profile
-
+from sagent.journal.types import AgentIdle, AgentMessage, ToolMessage, UserMessage
+from sagent.model.scripted import ScriptedProvider, call, reply
 
 # A session log exactly as sagent 0.1.20 wrote it (two turns: a user message
 # and a peer's), which a deployment upgrading across the 0.2 port still holds.
@@ -150,7 +145,7 @@ def _texts(request):
     return [
         r.content
         for r in request.records
-        if isinstance(r, (UserMessage, AgentToAgentMessage))
+        if isinstance(r, (UserMessage, AgentMessage))
     ]
 
 
@@ -181,7 +176,7 @@ async def test_operator_message_is_answered_through_the_peer_messaging_server(
             ("tl", ["user"], "pong"),
         ]
         assert _texts(provider.requests[0]) == ["ping"]
-        results = [r for r in provider.requests[1].records if isinstance(r, ToolResult)]
+        results = [r for r in provider.requests[1].records if isinstance(r, ToolMessage)]
         assert [(r.call_id, bool(r.is_error), r.text()) for r in results] == [
             ("c1", False, "Delivered to user.")
         ]
@@ -219,7 +214,7 @@ async def test_send_to_unknown_peer_is_an_error_the_model_sees(team_env, monkeyp
         await _http(team_env, "POST", "/api/post", {"to": "tl", "body": "go"})
         await asyncio.wait_for(idle.wait(), 30)
         (result,) = [
-            r for r in provider.requests[1].records if isinstance(r, ToolResult)
+            r for r in provider.requests[1].records if isinstance(r, ToolMessage)
         ]
         assert result.is_error is True
         assert "unknown target 'nobody'" in result.text()
@@ -242,7 +237,7 @@ async def test_peer_message_is_delivered_as_from_that_peer(team_env, monkeypatch
         (message,) = [
             r
             for r in provider.requests[0].records
-            if isinstance(r, AgentToAgentMessage)
+            if isinstance(r, AgentMessage)
         ]
         assert (message.sender, message.content) == ("swe", "PR is up")
         assert _audit(team_env) == [("swe", ["tl"], "PR is up")]
@@ -284,7 +279,7 @@ async def test_self_defer_wakes_the_agent_after_the_delay(team_env, monkeypatch)
         wake = [
             r
             for r in provider.requests[2].records
-            if isinstance(r, AgentToAgentMessage)
+            if isinstance(r, AgentMessage)
         ]
         assert [(m.sender, m.content) for m in wake] == [
             ("tl", "[defer +1s] check CI")
@@ -308,7 +303,7 @@ async def test_warmup_is_silent_and_reports_ready(team_env, monkeypatch):
         assert await serve._warmup_agents(agents, timeout_s=30) == {"tl": True}
         assert "BOOTSTRAP PROBE" in _texts(provider.requests[0])[0]
         (result,) = [
-            r for r in provider.requests[1].records if isinstance(r, ToolResult)
+            r for r in provider.requests[1].records if isinstance(r, ToolMessage)
         ]
         assert result.text() == "status acknowledged: 'ready'"
         assert _audit(team_env) == []  # nothing reached the audit log
@@ -367,11 +362,11 @@ async def test_a_pre_0_2_session_log_is_upgraded_and_resumed(team_env, monkeypat
         seen = [
             (type(r).__name__, getattr(r, "sender", None), r.content)
             for r in provider.requests[0].records
-            if isinstance(r, (UserMessage, AgentToAgentMessage))
+            if isinstance(r, (UserMessage, AgentMessage))
         ]
         assert seen == [
             ("UserMessage", None, "first question"),
-            ("AgentToAgentMessage", "swe", "PR 7 is up"),
+            ("AgentMessage", "swe", "PR 7 is up"),
             ("UserMessage", None, "status?"),
         ]
         replies = [

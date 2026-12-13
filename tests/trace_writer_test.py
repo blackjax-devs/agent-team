@@ -114,21 +114,18 @@ def test_mapping_fields_serialize_as_objects(tmp_path: Path) -> None:
 
 def test_sagent_events_carry_the_fields_the_web_ui_reads(tmp_path: Path) -> None:
     """The viewers read ``text`` / ``source`` / ``message`` / ``error``."""
+    from sagent.journal.types import AgentMessage, Failed, Succeeded, UserMessage
     from sagent.model.scripted import call, reply
-    from sagent.runtime.types import ModelResponseComplete, ModelResponseError
-    from sagent.session.types import AgentToAgentMessage, UserMessage
+    from sagent.runtime.types import ModelResponseCompleted
 
     w = trace_writer.TraceWriter("tl", sessions_dir=tmp_path)
     w(UserMessage(content="status report?"))
-    w(AgentToAgentMessage(sender="swe", content="PR is up"))
-    w(
-        ModelResponseComplete(
-            response=reply(
-                "on it", calls=[call("Read", "c1", file_path="a.py"), call("Bash", "c2")]
-            )
-        )
+    w(AgentMessage(sender="swe", content="PR is up"))
+    response = reply(
+        "on it", calls=[call("Read", "c1", file_path="a.py"), call("Bash", "c2")]
     )
-    w(ModelResponseError(exception=RuntimeError("claude exited")))
+    w(ModelResponseCompleted(outcome=Succeeded(value=response)))
+    w(ModelResponseCompleted(outcome=Failed(exception=RuntimeError("claude exited"))))
     user, peer, done, failed = (
         json.loads(line)
         for line in (tmp_path / "tl.trace.jsonl").read_text().splitlines()
@@ -148,7 +145,7 @@ def test_sagent_events_carry_the_fields_the_web_ui_reads(tmp_path: Path) -> None
         ],
     }
     # sagent's own shape is still there, beside the derived fields.
-    assert done["response"]["stop_reason"] == "tool_use"
+    assert done["outcome"]["value"]["stop_reason"] == "tool_use"
     assert failed["error"] == "RuntimeError: claude exited"
 
 
@@ -160,7 +157,7 @@ def test_ordinal_increments_and_persists_across_instances(tmp_path: Path) -> Non
     w2 = trace_writer.TraceWriter("tl", sessions_dir=tmp_path)
     w2(_FakeAssistantMessage(text="c"))
     lines = (tmp_path / "tl.trace.jsonl").read_text().splitlines()
-    ns = [json.loads(l)["_n"] for l in lines]
+    ns = [json.loads(line)["_n"] for line in lines]
     assert ns == [0, 1, 2]
 
 
@@ -207,5 +204,5 @@ for i in range(100):
     lines = target.read_text().splitlines()
     assert len(lines) == 200
     # Every line must parse:
-    for l in lines:
-        json.loads(l)
+    for line in lines:
+        json.loads(line)

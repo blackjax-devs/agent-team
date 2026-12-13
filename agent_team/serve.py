@@ -166,16 +166,11 @@ def _role_builders() -> dict:
 _MAILBOXES = ("user", "system")
 
 
-def _now_iso() -> str:
-    """The time now, local with its UTC offset — how sagent stamps its records."""
-    return datetime.now().astimezone().isoformat(timespec="seconds")
-
-
 def _is_inbound(record) -> bool:
     """Whether ``record`` is a user-role message: a clean turn boundary."""
-    from sagent.session.types import AgentToAgentMessage, UserMessage
+    from sagent.journal.types import AgentMessage, UserMessage
 
-    return isinstance(record, (UserMessage, AgentToAgentMessage))
+    return isinstance(record, (UserMessage, AgentMessage))
 
 
 def _is_conversation(record) -> bool:
@@ -185,7 +180,7 @@ def _is_conversation(record) -> bool:
     system prompt in force (``UncategorizedRecord``) and what each turn cost
     (``TokenUsage``) — which a slim always keeps.
     """
-    from sagent.session.types import ContextClear, TokenUsage, UncategorizedRecord
+    from sagent.journal.types import ContextClear, TokenUsage, UncategorizedRecord
 
     return not isinstance(record, (ContextClear, TokenUsage, UncategorizedRecord))
 
@@ -193,6 +188,8 @@ def _is_conversation(record) -> bool:
 def _epoch(record) -> float | None:
     """``record.timestamp`` (ISO 8601) as seconds since the epoch, if it has one."""
     stamp = getattr(record, "timestamp", None)
+    if isinstance(stamp, datetime):
+        return stamp.timestamp()
     if not isinstance(stamp, str):
         return None
     try:
@@ -226,7 +223,7 @@ def _split_window(window):
     conversation, so they lead the body. Returns ``(head, body)``; ``head`` is
     ``None`` for a window that does not open with a ``ContextClear``.
     """
-    from sagent.session.types import ContextClear
+    from sagent.journal.types import ContextClear
 
     records = list(window)
     if records and isinstance(records[0], ContextClear):
@@ -250,7 +247,7 @@ def _slim_resume_tape(window, keep):
     """Trim a journal window to ~its last ``keep`` conversation records.
 
     Keeps the last ``keep`` records the model sees, snapped FORWARD to the first
-    inbound user-role message (``UserMessage`` or ``AgentToAgentMessage`` — both
+    inbound user-role message (``UserMessage`` or ``AgentMessage`` — both
     render as user-role and are clean turn boundaries) so the slice starts
     cleanly — no dangling tool result whose call was cut. A compaction's summary
     lies before any such cut and is dropped with what it summarized.
@@ -368,7 +365,7 @@ class _SlimmedJournal:
         return self._journal.path
 
     def append(self, *records) -> None:
-        from sagent.session.types import ContextClear
+        from sagent.journal.types import ContextClear
 
         self._journal.append(*records)
         for record in records:
@@ -397,8 +394,8 @@ def _session_journal(label: str):
     ``session.legacy.jsonl``. One that cannot be rewritten is moved aside and
     the agent starts fresh; boot never fails on it.
     """
-    from sagent.session import legacy_journal
-    from sagent.session.jsonl import JsonlJournal
+    from sagent.journal import legacy_journal
+    from sagent.journal.jsonl import JsonlJournal
 
     from .roles.common import journal_path_for
 
@@ -585,8 +582,7 @@ async def _warmup_agents(agents, *, timeout_s: float = 90.0) -> dict[str, bool]:
     non-empty``), so a single-word ack on the warmup turn guarantees
     the history shape is valid for subsequent turns.
     """
-    from sagent.runtime.types import AgentIdle
-    from sagent.session.types import UserMessage
+    from sagent.journal.types import AgentIdle, UserMessage
 
     try:
         idle_events: dict[str, asyncio.Event] = {}
@@ -610,7 +606,7 @@ async def _warmup_agents(agents, *, timeout_s: float = 90.0) -> dict[str, bool]:
 
         for label, agent in agents.items():
             agent.runtime.push(
-                UserMessage(content=_WARMUP_PROMPT, timestamp=_now_iso())
+                UserMessage(content=_WARMUP_PROMPT, timestamp=datetime.now(UTC))
             )
 
         async def _wait_one(label: str) -> tuple[str, bool]:
@@ -620,7 +616,7 @@ async def _warmup_agents(agents, *, timeout_s: float = 90.0) -> dict[str, bool]:
             except TimeoutError:
                 return label, False
 
-        results = await asyncio.gather(*[_wait_one(l) for l in agents])
+        results = await asyncio.gather(*(_wait_one(label) for label in agents))
         for agent, watcher in observers:
             try:
                 agent.runtime.observers.remove(watcher)
@@ -792,7 +788,7 @@ def _diagnose_agent(label: str, agent) -> dict[str, Any]:
     # ``claude`` subprocess only holds the call), so no model call is in flight
     # while they run.
     tools_running = [
-        job.call.name for job in agent.runtime.jobs.values() if job.state == "running"
+        job.call.name for job in agent.runtime.jobs.values() if job.status == "running"
     ]
     in_flight_call = agent.runtime.model_call is not None or bool(tools_running)
     inbox_pending = 0
@@ -951,7 +947,7 @@ def _render_recent_turns(
     """Render the agent's last ``n_turns`` turns as a plain-text breadcrumb.
 
     A *turn* starts at an inbound message (an operator's ``UserMessage``, a
-    peer's ``AgentToAgentMessage``, or the prior bootstrap) and runs through
+    peer's ``AgentMessage``, or the prior bootstrap) and runs through
     the assistant's reply. The
     ``clear tape`` restart hands this to the freshly-cleared agent as
     orientation — WITHOUT reconstructing tape records, which would risk an
@@ -960,10 +956,10 @@ def _render_recent_turns(
     failure returns ``""`` so the restart never blocks on it.
     """
     try:
+        from sagent.journal.types import AssistantMessage, ToolCall
         from sagent.model.types import Response
-        from sagent.session.types import AssistantMessage, ToolCall
 
-        messages = list(agent.runtime.context().messages)
+        messages = list(agent.runtime.tape.context().messages)
     except Exception:
         return ""
     user_idxs = [i for i, m in enumerate(messages) if _is_inbound(m)]
@@ -1120,8 +1116,7 @@ def _build_http_app(agents):
         #               window so the re-feed is tiny — this kills the wedge a
         #               full-session re-feed triggers. For recovering a
         #               stuck/confused agent.
-        from sagent.runtime import types as runtime_types
-        from sagent.session.types import AgentToAgentMessage, UserMessage
+        from sagent.journal.types import AgentMessage, UserMessage
 
         client_host = (request.client.host if request.client else "") or ""
         if client_host not in ("127.0.0.1", "::1", "localhost", ""):
@@ -1163,7 +1158,7 @@ def _build_http_app(agents):
         # --- slim: compaction only, no wipe, no re-anchor --------------------
         if mode == "slim":
             try:
-                before = len(agent.runtime.context().messages)
+                before = len(agent.runtime.tape.context().messages)
             except Exception:
                 before = None
             # Guards: live ``compact()`` runs a model call that re-feeds the
@@ -1217,7 +1212,7 @@ def _build_http_app(agents):
                 except Exception as exc:
                     compact_err = exc
                 after = (
-                    len(agent.runtime.context().messages)
+                    len(agent.runtime.tape.context().messages)
                     if before is not None
                     else None
                 )
@@ -1257,14 +1252,7 @@ def _build_http_app(agents):
             # Drop the stale backlog: every message still waiting in the
             # inbox. Anything else queued there (a tool result, scheduled
             # work) is the runtime's own and goes back in order.
-            backlog = (
-                UserMessage,
-                AgentToAgentMessage,
-                runtime_types.UserQueuedMessage,
-                runtime_types.UserDeferredMessage,
-                runtime_types.AgentSendQueuedMessage,
-                runtime_types.AgentSendDeferredMessage,
-            )
+            backlog = (UserMessage, AgentMessage)
             drained = 0
             for item in agent.runtime.inbox.drain_nowait():
                 if isinstance(item, backlog):
@@ -1301,7 +1289,7 @@ def _build_http_app(agents):
                 agent.runtime.push(
                     UserMessage(
                         content=_reanchor_prompt(role, recent_block),
-                        timestamp=_now_iso(),
+                        timestamp=datetime.now(UTC),
                     )
                 )
                 notes.append(
@@ -1535,15 +1523,14 @@ def _build_http_app(agents):
             agent takes it up at its next model round.
           - ``from`` is a known agent label: peer routing called by
             the plugin's MCP server. Writes a ``<from> → [to]`` audit
-            record and pushes ``AgentSendQueuedMessage(sender=<from>)``
+            record and pushes ``AgentMessage(sender=<from>, due_after=AgentIdle)``
             into the target's inbox, which the runtime holds until the
             target's current turn is done — a peer never preempts. This
             is how the out-of-process MCP server reaches the live agents
             that ``serve.py`` owns. Respects the ``_SUPPRESS_FLAG``
             sentinel for warmup-window silence.
         """
-        from sagent.runtime.types import AgentSendQueuedMessage
-        from sagent.session.types import UserMessage
+        from sagent.journal.types import AgentIdle, AgentMessage, UserMessage
 
         payload = await request.json()
         to = str(payload.get("to", "")).strip()
@@ -1572,7 +1559,7 @@ def _build_http_app(agents):
             if not suppress:
                 delivery.append_user_message(to_role=to, body=body)
             target.runtime.push(
-                UserMessage(content=body, timestamp=_now_iso()),
+                UserMessage(content=body, timestamp=datetime.now(UTC)),
             )
         else:
             # Peer routing path called by the MCP server.
@@ -1580,7 +1567,7 @@ def _build_http_app(agents):
                 delivery.append_record(from_role=from_role, to=[to], body=body)
             if target is not None:
                 target.runtime.push(
-                    AgentSendQueuedMessage(sender=from_role, text=body),
+                    AgentMessage(sender=from_role, content=body, due_after=AgentIdle),
                 )
         # ``urgent`` — DISABLED 2026-06-19 (queues only; does NOT preempt).
         # Intended behaviour was to ``Agent.halt()`` the recipient's in-flight
@@ -1619,13 +1606,13 @@ def _build_http_app(agents):
         Body: ``{to, body, delay_s, from?}``. Defaults ``from="operator"``.
 
         Schedules an ``asyncio.call_later`` that pushes
-        ``AgentSendQueuedMessage(sender=<from>, text='[defer +Ns] <body>')``
+        a peer ``AgentMessage`` marked ``[defer +Ns]``
         into the target's inbox after ``delay_s`` seconds. Audit log
         receives one record at schedule time with body
         ``[defer +Ns scheduled] <body>``. Sentinel-respecting same as
         ``/api/post``.
         """
-        from sagent.runtime.types import AgentSendQueuedMessage
+        from sagent.journal.types import AgentIdle, AgentMessage
 
         client_host = (request.client.host if request.client else "") or ""
         if client_host not in ("127.0.0.1", "::1", "localhost", ""):
@@ -1666,7 +1653,7 @@ def _build_http_app(agents):
                 _LOG.warning("defer: target @%s is no longer running; dropping", to)
                 return
             target.runtime.push(
-                AgentSendQueuedMessage(sender=from_role, text=marked),
+                AgentMessage(sender=from_role, content=marked, due_after=AgentIdle),
             )
 
         asyncio.get_running_loop().call_later(delay_s, _fire)
@@ -1757,8 +1744,8 @@ async def _amain(host: str, port: int) -> int:
         # keeps it out of ``main.jsonl`` and ``sagent_self`` reaches no peer.
         _LOG.info("warming up agents (≤90s)…")
         warmup_results = await _warmup_agents(agents)
-        ok = [l for l, v in warmup_results.items() if v]
-        timed_out = [l for l, v in warmup_results.items() if not v]
+        ok = [label for label, ready in warmup_results.items() if ready]
+        timed_out = [label for label, ready in warmup_results.items() if not ready]
         _LOG.info(
             "warmup done: ready=%s timed_out=%s", sorted(ok), sorted(timed_out)
         )

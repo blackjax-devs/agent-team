@@ -41,7 +41,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sagent.agent.compactor import SummaryCompactor, summary_tokens
+from sagent.agent.compaction.compactor import SummaryCompactor, summary_tokens
 from sagent.tools.types import Tool, ToolContext
 
 
