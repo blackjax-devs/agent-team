@@ -116,13 +116,18 @@ def _ui_fields(event: Any) -> dict[str, Any]:
     Dispatch is by class name, so this module needs no sagent import.
     """
     kind = type(event).__name__
-    if kind in ("UserMessage", "AgentToAgentMessage"):
+    if kind in ("UserMessage", "AgentMessage"):
         fields: dict[str, Any] = {"text": getattr(event, "content", None) or ""}
-        if kind == "AgentToAgentMessage":
+        if kind == "AgentMessage":
             fields["source"] = getattr(event, "sender", None) or ""
         return fields
-    if kind == "ModelResponseComplete":
-        records = getattr(getattr(event, "response", None), "records", None) or ()
+    if kind == "ModelResponseCompleted":
+        outcome = event.outcome
+        response = getattr(outcome, "value", None)
+        if response is None:
+            exc = getattr(outcome, "exception", None)
+            return {"error": f"{type(exc).__name__}: {exc}" if exc else "Cancelled"}
+        records = response.records
         return {
             "message": {
                 "text": "".join(
@@ -140,9 +145,6 @@ def _ui_fields(event: Any) -> dict[str, Any]:
                 ],
             }
         }
-    if kind == "ModelResponseError":
-        exc = getattr(event, "exception", None)
-        return {"error": f"{type(exc).__name__}: {exc}"}
     return {}
 
 
@@ -174,12 +176,23 @@ class TraceWriter:
         payload = _to_jsonable(event)
         if not isinstance(payload, dict):
             payload = {"value": payload}
+        ui_fields = _ui_fields(event)
+        # Preserve the event names consumed by the web UI and existing traces.
+        match cls:
+            case "AgentMessage":
+                cls = "AgentToAgentMessage"
+            case "ModelResponseStarted":
+                cls = "ModelCallStarted"
+            case "ModelResponseTextStreamed":
+                cls = "ModelResponsePartial"
+            case "ModelResponseCompleted":
+                cls = "ModelResponseError" if "error" in ui_fields else "ModelResponseComplete"
         record = {
             "_event": cls,
             "_ts": _iso_now(),
             "_n": self._ordinal,
             **payload,
-            **_ui_fields(event),
+            **ui_fields,
         }
         self._ordinal += 1
         line = json.dumps(record, ensure_ascii=False) + "\n"

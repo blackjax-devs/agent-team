@@ -26,15 +26,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from sagent.runtime.types import AgentSendQueuedMessage
-from sagent.session.types import (
-    AgentToAgentMessage,
+from sagent.journal.types import (
+    AgentMessage,
     AssistantMessage,
     ContextClear,
     TokenUsage,
     ToolCall,
     UncategorizedRecord,
-    UncategorizedToolResult,
+    ToolMessage,
     UserMessage,
 )
 
@@ -49,13 +48,13 @@ def _slim_mode(monkeypatch):
 
 
 def _iso(ts):
-    return datetime.fromtimestamp(ts, tz=UTC).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(ts, tz=UTC)
 
 
 def _turn(ts, *, peer=False):
     """An inbound (user-role) message at wall-clock ``ts`` + an assistant reply."""
     inbound = (
-        AgentToAgentMessage(sender="peer", content=f"in@{ts}", timestamp=_iso(ts))
+        AgentMessage(sender="peer", content=f"in@{ts}", timestamp=_iso(ts))
         if peer
         else UserMessage(content=f"in@{ts}", timestamp=_iso(ts))
     )
@@ -102,7 +101,7 @@ def test_anchors_peers_to_lead_floor():
 
 
 def test_agent_send_is_a_boundary():
-    # peer-message (AgentToAgentMessage) inbound also anchors correctly.
+    # peer-message (AgentMessage) inbound also anchors correctly.
     lead = _tape(1000, 2000)
     peer = _tape(500, 1500, 2500, peer=True)
     plan = serve._plan_slim_resume(dict(tl=lead, swe=peer))
@@ -146,23 +145,18 @@ def test_resume_mode_resolution(raw, mode, warns):
 def test_inbound_floor_and_message_fields():
     # guard: the timestamp field anchoring reads still exists.
     assert "timestamp" in {f.name for f in dataclasses.fields(UserMessage)}
-    assert "timestamp" in {f.name for f in dataclasses.fields(AgentToAgentMessage)}
+    assert "timestamp" in {f.name for f in dataclasses.fields(AgentMessage)}
     recs = _turn(777.0)
     assert serve._inbound_floor_ts(recs) == 777.0
 
 
 def test_held_peer_message_is_dated_by_the_reply_it_drew():
-    """A peer's message is pushed as ``AgentSendQueuedMessage``, which sagent
-    journals without a timestamp; the ``TokenUsage`` after it dates the turn."""
-    # guard: the queued message really has nowhere to carry a timestamp.
-    assert "timestamp" not in {
-        f.name for f in dataclasses.fields(AgentSendQueuedMessage)
-    }
+    """The TokenUsage dates historical peer messages without timestamps."""
     window = [
-        AgentToAgentMessage(sender="swe", content="old"),
+        AgentMessage(sender="swe", content="old"),
         AssistantMessage(content="a1"),
         TokenUsage(timestamp=_iso(1000)),
-        AgentToAgentMessage(sender="swe", content="new"),
+        AgentMessage(sender="swe", content="new"),
         AssistantMessage(content="a2"),
         TokenUsage(timestamp=_iso(2000)),
     ]
@@ -203,7 +197,7 @@ def test_slim_never_starts_on_a_dangling_tool_result():
     window = [
         UserMessage(content="u1", timestamp=_iso(100)),
         ToolCall(call_id="c1", name="Read"),
-        UncategorizedToolResult(call_id="c1", content="file"),
+        ToolMessage(call_id="c1", state="done", shown="file"),
         AssistantMessage(content="a1"),
         UserMessage(content="u2", timestamp=_iso(200)),
         AssistantMessage(content="a2"),

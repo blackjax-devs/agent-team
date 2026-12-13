@@ -21,6 +21,7 @@ escape, (d) symlinks pointing outside the sandbox cannot escape.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import asyncio
@@ -32,9 +33,20 @@ from agent_team import sandboxed_tools
 from sagent.tools.types import ToolContext
 
 
-def _run(tool, arguments, context: ToolContext | None = None):
-    """Drive one tool call with a fresh agent's ``ToolContext``."""
-    return asyncio.run(tool.call(context or ToolContext(), arguments))
+@dataclass(frozen=True)
+class _Result:
+    is_error: bool
+    text: str
+
+
+def _run(tool, arguments, context: ToolContext | None = None) -> _Result:
+    async def invoke() -> _Result:
+        call = tool.call(context or ToolContext(), arguments)
+        result = await call.result
+        stderr = [line async for line in call.stderr]
+        return _Result(result.exit_code != 0, "\n".join(stderr))
+
+    return asyncio.run(invoke())
 
 
 def test_sandboxed_write_rejects_absolute_path_outside_sandbox(tmp_path: Path) -> None:
@@ -44,7 +56,7 @@ def test_sandboxed_write_rejects_absolute_path_outside_sandbox(tmp_path: Path) -
     tool = sandboxed_tools.SandboxedWrite(sandbox_root=sandbox)
     result = _run(tool, {"file_path": str(outside), "content": "hi"})
     assert result.is_error
-    assert "outside the statistician sandbox" in result.text()
+    assert "outside the statistician sandbox" in result.text
     assert not outside.exists()
 
 
@@ -54,7 +66,7 @@ def test_sandboxed_write_accepts_path_inside_sandbox(tmp_path: Path) -> None:
     target = sandbox / "experiment.py"
     tool = sandboxed_tools.SandboxedWrite(sandbox_root=sandbox)
     result = _run(tool, {"file_path": str(target), "content": "print('ok')\n"})
-    assert not result.is_error, f"unexpected error: {result.text()}"
+    assert not result.is_error, f"unexpected error: {result.text}"
     assert target.read_text() == "print('ok')\n"
 
 
@@ -66,7 +78,7 @@ def test_sandboxed_write_resolves_relative_path_from_agent_cwd(tmp_path: Path) -
     inside = _run(
         tool, {"file_path": "a.py", "content": "x\n"}, ToolContext(cwd=sandbox)
     )
-    assert not inside.is_error, inside.text()
+    assert not inside.is_error, inside.text
     assert (sandbox / "a.py").read_text() == "x\n"
     outside = _run(
         tool, {"file_path": "a.py", "content": "x\n"}, ToolContext(cwd=tmp_path)
@@ -110,7 +122,7 @@ def test_sandboxed_write_rejects_missing_file_path() -> None:
     tool = sandboxed_tools.SandboxedWrite(sandbox_root=Path("/tmp"))
     result = _run(tool, {"content": "hi"})
     assert result.is_error
-    assert "'file_path' is required" in result.text()
+    assert "'file_path' is required" in result.text
 
 
 def test_sandboxed_edit_accepts_in_sandbox_target(tmp_path: Path) -> None:
@@ -127,7 +139,7 @@ def test_sandboxed_edit_accepts_in_sandbox_target(tmp_path: Path) -> None:
         {"file_path": str(target), "old_string": "x = 1", "new_string": "x = 42"},
         context,
     )
-    assert not result.is_error, f"unexpected error: {result.text()}"
+    assert not result.is_error, f"unexpected error: {result.text}"
     assert target.read_text() == "x = 42\ny = 2\n"
 
 
@@ -149,7 +161,7 @@ def test_sandboxed_edit_rejects_out_of_sandbox(tmp_path: Path) -> None:
         context,
     )
     assert result.is_error
-    assert "outside the statistician sandbox" in result.text()
+    assert "outside the statistician sandbox" in result.text
     # File contents unchanged:
     assert outside.read_text() == "DANGER = True\n"
 

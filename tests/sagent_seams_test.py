@@ -89,7 +89,7 @@ def test_mcp_session_mounts_a_stdio_server_as_tools():
 
 def test_compactor_takes_a_summary_room():
     """``AGENT_TEAM_COMPACT_TRIGGER`` is applied through ``summary_tokens``."""
-    from sagent.agent.compactor import SummaryCompactor, summary_tokens
+    from sagent.agent.compaction.compactor import SummaryCompactor, summary_tokens
 
     assert not _missing(_parameters(SummaryCompactor), {"agent", "summary_tokens"})
     assert summary_tokens(100_000.0) > 0
@@ -100,8 +100,8 @@ def test_compactor_takes_a_summary_room():
 def test_journal_and_legacy_upgrade():
     """A role resumes from ``JsonlJournal``; a pre-0.2 log is upgraded first."""
     from sagent.agent.types import Journal
-    from sagent.session import legacy_journal
-    from sagent.session.jsonl import JsonlJournal
+    from sagent.journal import legacy_journal
+    from sagent.journal.jsonl import JsonlJournal
 
     for name in ("path", "append", "history", "flush", "__iter__", "__len__"):
         assert hasattr(Journal, name), name
@@ -112,37 +112,34 @@ def test_journal_and_legacy_upgrade():
 def test_runtime_surface_serve_drives():
     from sagent.runtime.runtime import GatedDeque, Runtime
 
-    for name in ("push", "halt", "context", "jobs", "publish"):
+    for name in ("push", "halt", "jobs", "publish"):
         assert hasattr(Runtime, name), name
     for name in ("push_back", "drain_nowait", "empty"):
         assert hasattr(GatedDeque, name), name
 
 
 def test_messages_serve_pushes():
-    from sagent.runtime import types as runtime_types
-    from sagent.session.types import (
-        AgentToAgentMessage,
+    from sagent.journal.types import (
+        AgentMessage,
         ContextClear,
         TokenUsage,
         UserMessage,
     )
+    from sagent.runtime import types as runtime_types
 
     assert not _missing(_fields(UserMessage), {"content", "timestamp"})
     assert not _missing(
-        _fields(AgentToAgentMessage), {"content", "sender", "timestamp"}
+        _fields(AgentMessage), {"content", "sender", "timestamp"}
     )
     assert not _missing(
-        _fields(runtime_types.AgentSendQueuedMessage), {"sender", "text"}
+        _fields(AgentMessage), {"due_after"}
     )
     assert not _missing(_fields(ContextClear), {"summary", "history", "extra"})
     assert not _missing(_fields(TokenUsage), {"timestamp", "info"})
     for name in (
         "AgentIdle",
-        "ModelResponseComplete",
-        "ModelCallStarted",
-        "UserQueuedMessage",
-        "UserDeferredMessage",
-        "AgentSendDeferredMessage",
+        "ModelResponseCompleted",
+        "ModelResponseStarted",
     ):
         assert hasattr(runtime_types, name), name
 

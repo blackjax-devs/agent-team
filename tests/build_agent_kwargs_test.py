@@ -20,15 +20,11 @@ one, so it needs no credentials, no ``claude`` binary, and no network.
 """
 
 import pytest
-
-from sagent.agent.compactor import SummaryCompactor, summary_tokens
-from sagent.model.scripted import ScriptedProvider, reply
-from sagent.session.jsonl import JsonlJournal
-from sagent.session.types import UncategorizedToolResult
-
-from agent_team.roles import common
 from agent_team import serve
-
+from agent_team.roles import common
+from sagent.agent.compaction.compactor import SummaryCompactor, summary_tokens
+from sagent.journal.jsonl import JsonlJournal
+from sagent.model.scripted import ScriptedProvider, reply
 
 _CHAT_TOOLS = (
     "mcp__sagent_chat__sagent_send",
@@ -53,8 +49,8 @@ class _Tool:
     def serialize_key(self, context, arguments):
         return None
 
-    async def call(self, context, arguments):
-        return UncategorizedToolResult(call_id="", content="ok")
+    def call(self, context, arguments):
+        raise AssertionError("the stand-in tool must not run")
 
 
 def _build(provider, **kwargs):
@@ -130,13 +126,15 @@ def test_compaction_fires_at_the_configured_share_of_the_window(
     agent = _build(ScriptedProvider())
     compactor = agent.session.compactor
     limits = agent.model.capability.limits
-    window = min(limits.max_request_tokens, agent.model.settings.context_size.tokens)
     fixed = compactor._system_tokens() + compactor._prompt_tokens()
-    usable = window - fixed
-    # Due once the body holds ``share`` of what the window leaves it; sagent's
-    # own reserve (5-10%) is the floor, which a trigger above ~0.9 runs into.
-    expected = min(share, 1 / (1 + summary_tokens(usable) / usable))
-    assert compactor.trigger_tokens() == pytest.approx(usable * expected, rel=0.02)
+    body = compactor.trigger_tokens()
+
+    def required(tokens: float) -> float:
+        return tokens + max(summary_tokens(tokens), tokens * (1 - share) / share)
+
+    # HEAD may reserve 5% for provider estimate error; the release does not.
+    ceilings = (limits.context_tokens, limits.context_tokens * 95 // 100)
+    assert any(required(body) <= cap - fixed < required(body + 1) for cap in ceilings)
 
 
 @pytest.mark.parametrize("trigger", ["0", "1", "1.5", "-0.2"])
